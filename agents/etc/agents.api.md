@@ -11,6 +11,7 @@ import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
 import { Context } from '@opentelemetry/api';
 import { default as default_2 } from 'ws';
+import type { DisconnectReason } from '@livekit/rtc-node';
 import type { E2EEOptions } from '@livekit/rtc-node';
 import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
@@ -273,7 +274,7 @@ export interface AgentDefinition<ProcessUserData = Record<string, unknown>> {
 // Warning: (ae-forgotten-export) The symbol "OverlappingSpeechEvent" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
-export type AgentEvent = UserInputTranscribedEvent | UserTranscriptionTimeoutEvent | UserStateChangedEvent | AgentStateChangedEvent | MetricsCollectedEvent | SessionUsageUpdatedEvent | ConversationItemAddedEvent | FunctionToolsExecutedEvent | SpeechCreatedEvent | AgentFalseInterruptionEvent | OverlappingSpeechEvent | ErrorEvent_2 | CloseEvent_2;
+export type AgentEvent = UserInputTranscribedEvent | UserTranscriptionTimeoutEvent | UserStateChangedEvent | AgentStateChangedEvent | MetricsCollectedEvent | SessionUsageUpdatedEvent | ConversationItemAddedEvent | FunctionToolsExecutedEvent | SpeechCreatedEvent | AgentFalseInterruptionEvent | OverlappingSpeechEvent | ErrorEvent_2 | CloseEvent_2 | ParticipantDisconnectedEvent | SIPTransferCompletedEvent;
 
 // @public (undocumented)
 export type AgentFalseInterruptionEvent = {
@@ -465,6 +466,8 @@ export class AgentSession<UserData = UnknownUserData> extends AgentSession_base 
     get amd(): AMD | null;
     // @internal (undocumented)
     _asyncToolOptions: AsyncToolOptions;
+    // @internal (undocumented)
+    _beginSIPTransferClose(participantIdentity: string, closeReason: ShutdownReason): symbol;
     // (undocumented)
     get chatCtx(): ChatContext;
     // (undocumented)
@@ -490,18 +493,24 @@ export class AgentSession<UserData = UnknownUserData> extends AgentSession_base 
     _conversationItemAdded(item: ChatMessage | AgentHandoffItem): void;
     // (undocumented)
     get currentAgent(): Agent;
+    // @internal (undocumented)
+    _deferSIPTransferDisconnect(participantIdentity: string, disconnectReason: ShutdownReason): boolean;
     // Warning: (ae-forgotten-export) The symbol "AgentSessionCallbacks" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
     emit<K extends keyof AgentSessionCallbacks>(event: K, ...args: Parameters<AgentSessionCallbacks[K]>): boolean;
     // @internal
     _emitDebugMessage(payload: JsonObject): void;
+    // @internal (undocumented)
+    _emitSIPTransferCompleted(event: SIPTransferCompletedEvent): void;
     // @internal
     get _enableRecording(): boolean;
     // @internal
     _expressive: boolean | ExpressiveOptions;
     // @internal
     _expressiveEverActive: boolean;
+    // @internal (undocumented)
+    _finishSIPTransferClose(token: symbol, succeeded: boolean): void;
     // (undocumented)
     generateReply(options?: {
         userInput?: string | ChatMessage;
@@ -687,8 +696,11 @@ export enum AgentSessionEventTypes {
     MetricsCollected = "metrics_collected",
     // (undocumented)
     OverlappingSpeech = "overlapping_speech",
+    ParticipantDisconnected = "participant_disconnected",
     // (undocumented)
     SessionUsageUpdated = "session_usage_updated",
+    // (undocumented)
+    SipTransferCompleted = "sip_transfer_completed",
     // (undocumented)
     SpeechCreated = "speech_created",
     // (undocumented)
@@ -2426,6 +2438,8 @@ export { CloseEvent_2 as CloseEvent }
 // @public (undocumented)
 export enum CloseReason {
     // (undocumented)
+    CALL_TRANSFERRED = "call_transferred",
+    // (undocumented)
     ERROR = "error",
     // (undocumented)
     JOB_SHUTDOWN = "job_shutdown",
@@ -2680,6 +2694,11 @@ export const createMetricsCollectedEvent: (input: {
 }) => MetricsCollectedEvent;
 
 // @public (undocumented)
+export const createParticipantDisconnectedEvent: (input: Omit<ParticipantDisconnectedEvent, "type" | "createdAt"> & {
+    createdAt?: number;
+}) => ParticipantDisconnectedEvent;
+
+// @public (undocumented)
 export function createSessionReport(opts: SessionReportOptions): SessionReport;
 
 // @public (undocumented)
@@ -2687,6 +2706,14 @@ export const createSessionUsageUpdatedEvent: (input: {
     usage: AgentSessionUsage;
     createdAt?: number;
 }) => SessionUsageUpdatedEvent;
+
+// @public (undocumented)
+export const createSIPTransferCompletedEvent: (input: Omit<SIPTransferCompletedEvent, "type" | "createdAt"> & {
+    createdAt?: number;
+}) => SIPTransferCompletedEvent;
+
+// @public
+function createSIPTransferTask(input: SIPTransferTaskOptions): AgentTask<SIPTransferResult>;
 
 // @public (undocumented)
 export const createSpeechCreatedEvent: (input: {
@@ -5754,6 +5781,15 @@ export class ParticipantAudioOutput extends AudioOutput {
     get subscribed(): boolean;
 }
 
+// @public (undocumented)
+export type ParticipantDisconnectedEvent = {
+    type: 'participant_disconnected';
+    participantIdentity: string;
+    disconnectReason: DisconnectReason;
+    participantAttributes: Record<string, string | number | boolean>;
+    createdAt: number;
+};
+
 // Warning: (ae-forgotten-export) The symbol "BaseParticipantTranscriptionOutput" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
@@ -6562,10 +6598,14 @@ export class RunContext<UserData = UnknownUserData> {
     _makeUpdatePair(message: unknown, callIdSuffix?: string): [FunctionCall, FunctionCallOutput];
     // (undocumented)
     _recordUpdatePair(pair: [FunctionCall, FunctionCallOutput]): void;
+    // @internal (undocumented)
+    _replyToolChoice?: ToolChoice;
     // (undocumented)
     readonly session: AgentSession<UserData>;
     // (undocumented)
     readonly speechHandle: SpeechHandle;
+    // @internal (undocumented)
+    _suppressReply: boolean;
     // Warning: (ae-forgotten-export) The symbol "RunContextUpdateOptions" needs to be exported by the entry point index.d.ts
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "RunContextUpdateOptions"
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "RunContextUpdateOptions"
@@ -7096,6 +7136,39 @@ export interface SimulationVerdict {
     reason: string;
     // (undocumented)
     success: boolean;
+}
+
+// @public
+export type SIPTransferCompletedEvent = {
+    type: 'sip_transfer_completed';
+    transferId: string;
+    status: 'success' | 'failed' | 'unknown';
+    duration: number;
+    sipTransferReason?: string;
+    sipStatusCode?: number;
+    createdAt: number;
+};
+
+// @public
+interface SIPTransferResult {
+    transferId: string;
+}
+
+// @public
+class SIPTransferTask extends AgentTask<SIPTransferResult> {
+    constructor(options: SIPTransferTaskOptions);
+    // (undocumented)
+    run(): Promise<SIPTransferResult>;
+}
+
+// @public
+interface SIPTransferTaskOptions {
+    closeReasonOnSuccess?: ShutdownReason;
+    headers?: Record<string, string>;
+    participantIdentity: string;
+    playDialtone?: boolean;
+    ringingTimeout?: number;
+    transferTo: string;
 }
 
 // Warning: (ae-internal-missing-underscore) The name "sortedToolEntries" should be prefixed with an underscore because the declaration is marked as @internal
@@ -9360,7 +9433,11 @@ declare namespace voice {
         createUserTurnExceededEvent,
         ErrorEvent_2 as ErrorEvent,
         createErrorEvent,
+        ParticipantDisconnectedEvent,
+        createParticipantDisconnectedEvent,
         CloseEvent_2 as CloseEvent,
+        SIPTransferCompletedEvent,
+        createSIPTransferCompletedEvent,
         createCloseEvent,
         AgentFalseInterruptionEvent,
         createAgentFalseInterruptionEvent,
@@ -9632,6 +9709,10 @@ declare namespace workflows {
         WarmTransferSpeech,
         WarmTransferResult,
         WarmTransferTaskOptions,
+        createSIPTransferTask,
+        SIPTransferTask,
+        SIPTransferResult,
+        SIPTransferTaskOptions,
         InstructionParts
     }
 }
@@ -9680,16 +9761,16 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // src/metrics/base.ts:217:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsOutputTokenDetails" needs to be exported by the entry point index.d.ts
 // src/stt/stt.ts:378:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
 // src/utils.ts:468:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
-// src/voice/agent_session.ts:411:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
-// src/voice/agent_session.ts:1091:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1808:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1808:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1808:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:422:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+// src/voice/agent_session.ts:1103:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1885:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1885:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1885:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
 // src/voice/amd.ts:315:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "waitForTrackPublication" has more than one declaration; you need to add a TSDoc member reference selector
 // src/voice/amd.ts:315:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "gateListening"
 // src/voice/amd.ts:323:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "aclose"
 // src/voice/amd.ts:517:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "gateListening"
-// src/voice/events.ts:437:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
+// src/voice/events.ts:467:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
 // src/voice/room_io/_output.ts:183:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "segmentTags"
 // src/voice/testing/run_result.ts:93:5 - (ae-forgotten-export) The symbol "OutputSchema" needs to be exported by the entry point index.d.ts
 

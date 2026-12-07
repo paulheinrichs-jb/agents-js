@@ -109,6 +109,7 @@ import {
   type FunctionToolsExecutedEvent,
   type MetricsCollectedEvent,
   type ParticipantDisconnectedEvent,
+  type SIPTransferCompletedEvent,
   type SessionUsageUpdatedEvent,
   type ShutdownReason,
   type SpeechCreatedEvent,
@@ -157,6 +158,13 @@ export interface AgentSessionUsage {
   /** List of usage summaries, one per model/provider combination. */
   modelUsage: Array<Partial<ModelUsage>>;
 }
+
+type PendingSIPTransferClose = {
+  token: symbol;
+  participantIdentity: string;
+  closeReason: ShutdownReason;
+  disconnectReason?: ShutdownReason;
+};
 
 /**
  * Granular control over which recording features are active.
@@ -299,6 +307,7 @@ export type AgentSessionCallbacks = {
   [AgentSessionEventTypes.Error]: (ev: ErrorEvent) => void;
   [AgentSessionEventTypes.Close]: (ev: CloseEvent) => void;
   [AgentSessionEventTypes.ParticipantDisconnected]: (ev: ParticipantDisconnectedEvent) => void;
+  [AgentSessionEventTypes.SipTransferCompleted]: (ev: SIPTransferCompletedEvent) => void;
   [AgentSessionEventTypes.OverlappingSpeech]: (ev: OverlappingSpeechEvent) => void;
   [AgentSessionEventTypes.EotPrediction]: (ev: EotPredictionEvent) => void;
 };
@@ -568,6 +577,7 @@ export class AgentSession<
   private closing = false;
   private closingController = new AbortController();
   private closingTask: Promise<void> | null = null;
+  private pendingSIPTransferClose?: PendingSIPTransferClose;
   private userAwayTimer: NodeJS.Timeout | null = null;
   private idleHolds = 0;
   private idleReleased = new Event();
@@ -1800,6 +1810,71 @@ export class AgentSession<
   }
 
   /** @internal */
+  _beginSIPTransferClose(participantIdentity: string, closeReason: ShutdownReason): symbol {
+    if (this.closing || this.closingTask || !this.started) {
+      throw new Error(
+        'Cannot transfer a SIP participant after the AgentSession has started closing',
+      );
+    }
+    if (this.pendingSIPTransferClose) {
+      throw new Error('A SIP transfer is already pending for this AgentSession');
+    }
+
+    const token = Symbol('sip-transfer-close');
+    this.pendingSIPTransferClose = { token, participantIdentity, closeReason };
+    return token;
+  }
+
+  /** @internal */
+  _deferSIPTransferDisconnect(
+    participantIdentity: string,
+    disconnectReason: ShutdownReason,
+  ): boolean {
+    const pending = this.pendingSIPTransferClose;
+    if (!pending || pending.participantIdentity !== participantIdentity) {
+      return false;
+    }
+
+    pending.disconnectReason ??= disconnectReason;
+    return true;
+  }
+
+  /** @internal */
+  _finishSIPTransferClose(token: symbol, succeeded: boolean): void {
+    const pending = this.pendingSIPTransferClose;
+    if (!pending || pending.token !== token) {
+      return;
+    }
+
+    this.pendingSIPTransferClose = undefined;
+    const reason = succeeded ? pending.closeReason : pending.disconnectReason;
+    if (reason !== undefined) {
+      this._closeSoon({ reason });
+    }
+  }
+
+  /** @internal */
+  _emitSIPTransferCompleted(event: SIPTransferCompletedEvent): void {
+    this._addSessionEvent(
+      'sip_transfer_completed',
+      {
+        transfer_id: event.transferId,
+        status: event.status,
+        duration_ms: event.duration,
+        ...(event.sipTransferReason ? { sip_transfer_reason: event.sipTransferReason } : {}),
+        ...(event.sipStatusCode !== undefined ? { sip_status_code: event.sipStatusCode } : {}),
+      },
+      event.createdAt,
+    );
+
+    try {
+      this.emit(AgentSessionEventTypes.SipTransferCompleted, event);
+    } catch (error) {
+      this.logger.error({ error }, 'SIP transfer event listener failed');
+    }
+  }
+
+  /** @internal */
   _closeSoon({
     reason,
     drain = false,
@@ -1809,6 +1884,9 @@ export class AgentSession<
     drain?: boolean;
     error?: RealtimeModelError | STTError | TTSError | LLMError | null;
   }): void {
+    // Any close path other than the matching transfer settlement owns the
+    // session now. A late SIP response must not replace its close reason.
+    this.pendingSIPTransferClose = undefined;
     if (this.closingTask) {
       return;
     }
@@ -1846,6 +1924,7 @@ export class AgentSession<
     }
 
     this.logger.error(error, 'AgentSession is closing due to an unrecoverable error');
+    this.pendingSIPTransferClose = undefined;
 
     this.closingTask = (async () => {
       this.closing = true;

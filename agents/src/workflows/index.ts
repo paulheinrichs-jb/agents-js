@@ -18,4 +18,10 @@ export {
   type WarmTransferResult,
   type WarmTransferTaskOptions,
 } from './warm_transfer.js';
+export {
+  createSIPTransferTask,
+  SIPTransferTask,
+  type SIPTransferResult,
+  type SIPTransferTaskOptions,
+} from './sip_transfer.js';
 export type { InstructionParts } from './utils.js';

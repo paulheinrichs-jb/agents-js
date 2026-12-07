@@ -41,6 +41,7 @@ export enum AgentSessionEventTypes {
   Error = 'error',
   /** Emitted when the linked room participant disconnects. */
   ParticipantDisconnected = 'participant_disconnected',
+  SipTransferCompleted = 'sip_transfer_completed',
   /** Emitted after activity teardown, when the session is no longer running. */
   Close = 'close',
 }
@@ -52,6 +53,7 @@ export enum CloseReason {
   ERROR = 'error',
   JOB_SHUTDOWN = 'job_shutdown',
   PARTICIPANT_DISCONNECTED = 'participant_disconnected',
+  CALL_TRANSFERRED = 'call_transferred',
   USER_INITIATED = 'user_initiated',
 }
 
@@ -467,6 +469,39 @@ export type CloseEvent = {
   createdAt: number;
 };
 
+/** Emitted when a SIP REFER transfer request succeeds or fails. */
+export type SIPTransferCompletedEvent = {
+  type: 'sip_transfer_completed';
+  transferId: string;
+  status: 'success' | 'failed' | 'unknown';
+  /** Elapsed time for the transfer request, in milliseconds. */
+  duration: number;
+  /** SIP transfer failure reason, when the provider reported one. */
+  sipTransferReason?: string;
+  /** SIP response code, when the provider reported one. */
+  sipStatusCode?: number;
+  createdAt: number;
+};
+
+export const createSIPTransferCompletedEvent = ({
+  transferId,
+  status,
+  duration,
+  sipTransferReason,
+  sipStatusCode,
+  createdAt = Date.now(),
+}: Omit<SIPTransferCompletedEvent, 'type' | 'createdAt'> & {
+  createdAt?: number;
+}): SIPTransferCompletedEvent => ({
+  type: 'sip_transfer_completed',
+  transferId,
+  status,
+  duration,
+  ...(sipTransferReason !== undefined ? { sipTransferReason } : {}),
+  ...(sipStatusCode !== undefined ? { sipStatusCode } : {}),
+  createdAt,
+});
+
 export const createCloseEvent = (
   reason: ShutdownReason,
   error:
@@ -517,4 +552,5 @@ export type AgentEvent =
   | OverlappingSpeechEvent
   | ErrorEvent
   | CloseEvent
-  | ParticipantDisconnectedEvent;
+  | ParticipantDisconnectedEvent
+  | SIPTransferCompletedEvent;

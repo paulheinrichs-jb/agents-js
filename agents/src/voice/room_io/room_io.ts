@@ -327,9 +327,15 @@ export class RoomIO {
         'closing agent session due to participant disconnect ' +
           '(disable via `RoomInputOptions.closeOnDisconnect=False`)',
       );
-      this.agentSession._closeSoon({
-        reason: CloseReason.PARTICIPANT_DISCONNECTED,
-      });
+      const deferred = this.agentSession._deferSIPTransferDisconnect(
+        participant.identity,
+        CloseReason.PARTICIPANT_DISCONNECTED,
+      );
+      if (!deferred) {
+        this.agentSession._closeSoon({
+          reason: CloseReason.PARTICIPANT_DISCONNECTED,
+        });
+      }
     }
     if (!disconnectEvent) {
       return;
