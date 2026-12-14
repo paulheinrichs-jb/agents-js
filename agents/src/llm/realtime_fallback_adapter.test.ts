@@ -239,6 +239,22 @@ describe('RealtimeModelFallbackAdapter', () => {
       expect(() => new RealtimeModelFallbackAdapter({ models: [] })).toThrow();
     });
 
+    it('tries the next model if the primary cannot create a session', async () => {
+      const primary = new FakeRealtimeModel();
+      const backup = new FakeRealtimeModel();
+      primary.bringUpError = new Error('primary session failed');
+      const adapter = new RealtimeModelFallbackAdapter({ models: [primary, backup] });
+
+      const session = adapter.session() as RealtimeFallbackSession;
+      try {
+        expect(session._active).toBe(backup.activeSession);
+        expect(adapter.model).toBe(backup.modelName);
+      } finally {
+        await session.close();
+        await adapter.close();
+      }
+    });
+
     it('ANDs soft capabilities across models', () => {
       const adapter = new RealtimeModelFallbackAdapter({
         models: [
@@ -278,6 +294,24 @@ describe('RealtimeModelFallbackAdapter', () => {
       await adapter.restartSession({ switchModel: true });
 
       expect(session.capabilities.supportsOverlappingSpeech).toBe(false);
+    });
+
+    it('falls back when initial session configuration rejects', async () => {
+      const primary = new FakeRealtimeModel();
+      const backup = new FakeRealtimeModel();
+      const adapter = new RealtimeModelFallbackAdapter({ models: [primary, backup] });
+      const session = adapter.session() as RealtimeFallbackSession;
+      const chatCtx = ChatContext.empty();
+      chatCtx.addMessage({ id: 'prior-turn', role: 'user', content: 'hello' });
+      vi.spyOn(primary.activeSession, '_updateSession').mockRejectedValueOnce(
+        new Error('configuration failed'),
+      );
+
+      await session._updateSession('be helpful', chatCtx, ToolContext.empty());
+
+      expect(session._active).toBe(backup.activeSession);
+      expect(backup.activeSession.instructions).toBe('be helpful');
+      expect(backup.activeSession.chatCtx.getById('prior-turn')).toBeDefined();
     });
 
     it('treats an omitted optional soft capability as unsupported', () => {

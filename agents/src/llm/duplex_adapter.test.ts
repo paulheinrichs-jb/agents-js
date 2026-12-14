@@ -232,6 +232,55 @@ function setup(options: DuplexRealtimeAdapterOptions = {}, model = new FakeDuple
 }
 
 describe('Duplex and Realtime fallback composition', () => {
+  it('falls back when the initial Duplex session configuration fails', async () => {
+    const duplexModel = new FakeDuplexModel();
+    const realtimeModel = new FakeRealtimeModel();
+    const adapter = new RealtimeModelFallbackAdapter({
+      models: [new DuplexRealtimeAdapter(duplexModel), realtimeModel],
+    });
+    const session = adapter.session() as RealtimeFallbackSession;
+    const duplexSession = duplexModel.activeSession;
+    const chatCtx = ChatContext.empty();
+    chatCtx.addMessage({ id: 'prior-turn', role: 'user', content: 'hello' });
+    vi.spyOn(duplexSession, '_updateInstructions').mockRejectedValueOnce(
+      new RealtimeError('configuration failed'),
+    );
+
+    try {
+      await session._updateSession('be helpful', chatCtx, ToolContext.empty());
+
+      expect(session._active).toBe(realtimeModel.sessions[0]);
+      expect(realtimeModel.sessions[0]!.chatCtx.getById('prior-turn')).toBeDefined();
+    } finally {
+      await session.close();
+      await adapter.close();
+    }
+  });
+
+  it('falls back to Duplex when the initial Realtime session configuration fails', async () => {
+    const duplexModel = new FakeDuplexModel();
+    const realtimeModel = new FakeRealtimeModel();
+    const adapter = new RealtimeModelFallbackAdapter({
+      models: [realtimeModel, new DuplexRealtimeAdapter(duplexModel)],
+    });
+    const session = adapter.session() as RealtimeFallbackSession;
+    const chatCtx = ChatContext.empty();
+    chatCtx.addMessage({ id: 'prior-turn', role: 'user', content: 'hello' });
+    vi.spyOn(realtimeModel.sessions[0]!, '_updateSession').mockRejectedValueOnce(
+      new RealtimeError('configuration failed'),
+    );
+
+    try {
+      await session._updateSession('be helpful', chatCtx, ToolContext.empty());
+
+      expect(session._active).toBeInstanceOf(DuplexRealtimeSession);
+      expect(duplexModel.activeSession.appended.map((item) => item.id)).toContain('prior-turn');
+    } finally {
+      await session.close();
+      await adapter.close();
+    }
+  });
+
   it('fails over from Duplex to Realtime with conservative overlap handling', async () => {
     const duplexModel = new FakeDuplexModel();
     const realtimeModel = new FakeRealtimeModel();
@@ -995,6 +1044,18 @@ describe('duplex model integration', () => {
     );
   });
 
+  it('refuses text simulation when Duplex is a fallback model', async () => {
+    vi.spyOn(AgentSession.prototype, '_textOnly', 'get').mockReturnValue(true);
+    const model = new FakeDuplexModel();
+    const llm = new RealtimeModelFallbackAdapter({
+      models: [new DuplexRealtimeAdapter(model), new FakeRealtimeModel()],
+    });
+    const session = new AgentSession({ llm, vad: null });
+    await expect(session.start({ agent: new Agent({ instructions: '' }) })).rejects.toThrow(
+      /text simulation/,
+    );
+  });
+
   it('does not arm an away timer from a shutdown transcript and still handles restarts', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
     const model = new FakeDuplexModel();
@@ -1260,6 +1321,21 @@ describe('duplex model integration', () => {
       expect(agent.duplexSession).toBe(model.activeSession);
       expect(model.activeSession.configured).toBe(true);
       await expect(agent.updateOptions({ llm: new FakeDuplexModel() })).rejects.toThrow();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('exposes the active Duplex session through a realtime fallback adapter', async () => {
+    const model = new FakeDuplexModel();
+    const llm = new RealtimeModelFallbackAdapter({
+      models: [new DuplexRealtimeAdapter(model), new FakeRealtimeModel()],
+    });
+    const agent = new Agent({ instructions: '' });
+    const session = new AgentSession({ llm, vad: null, aecWarmupDuration: null });
+    await session.start({ agent });
+    try {
+      expect(agent.duplexSession).toBe(model.activeSession);
     } finally {
       await session.close();
     }
