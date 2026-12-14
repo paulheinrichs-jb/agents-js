@@ -1,5 +1,12 @@
 # @livekit/agents-plugin-fishaudio
 
+## 1.12.1
+
+### Patch Changes
+
+- Add the `s3-pro` TTS model and make it the default. - [#3219](https://github.com/livekit/agents-js/pull/3219) ([@davidzhao](https://github.com/davidzhao))
+- Updated dependencies: @livekit/agents@1.12.1
+
 ## 1.12.0
 
 ### Minor Changes

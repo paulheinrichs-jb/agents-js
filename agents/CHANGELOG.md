@@ -1,5 +1,16 @@
 # @livekit/agents
 
+## 1.12.1
+
+### Patch Changes
+
+- Add the VLM Run plugin with OpenAI-compatible vision-language chat models and System One decisions. - [#3200](https://github.com/livekit/agents-js/pull/3200) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+  Support stream read timeouts for OpenAI-compatible plugins that opt in.
+- Cancel a turn's preemptive reply when `onUserTurnCompleted` throws `StopResponse`. - [#3213](https://github.com/livekit/agents-js/pull/3213) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Skip expressive markup on Inference TTS models that don't support it: Cartesia models before sonic-3 and Inworld tts-2-flash. - [#3219](https://github.com/livekit/agents-js/pull/3219) ([@davidzhao](https://github.com/davidzhao))
+- Add `RealtimeModelFallbackAdapter` to fall back between realtime models (or restart one) while preserving chat context, instructions, tools, and session event handlers, including provider-specific events. - [#3208](https://github.com/livekit/agents-js/pull/3208) ([@live-realtimekit-ai](https://github.com/live-realtimekit-ai))
+- Treat line breaks as sentence boundaries in the basic and BlingFire sentence tokenizers. - [#3218](https://github.com/livekit/agents-js/pull/3218) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+
 ## 1.12.0
 
 ### Minor Changes
