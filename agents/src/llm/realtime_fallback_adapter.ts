@@ -28,7 +28,8 @@ export interface RealtimeAvailabilityChangedEvent {
 export interface RealtimeModelFallbackAdapterOptions {
   /**
    * Ordered realtime models; the first is the primary, the rest are fallbacks. All of them must
-   * agree on the `audioOutput`, `turnDetection` and `supportsOverlappingSpeech` capabilities.
+   * agree on `audioOutput` and `turnDetection`; overlap handling uses the conservative value across
+   * all models.
    */
   models: RealtimeModel[];
   /**
@@ -50,12 +51,11 @@ type BooleanCapability = {
 const HARD_CAPABILITIES = [
   'audioOutput',
   'turnDetection',
-  'supportsOverlappingSpeech',
 ] as const satisfies readonly BooleanCapability[];
 
 /**
- * Capabilities exposed on the adapter as the conservative AND across models; the active model's
- * exact value is available per session through {@link RealtimeFallbackSession.capabilities}.
+ * Capabilities exposed on the adapter as the conservative AND across models; per-session
+ * capabilities reflect the active model except overlap handling, which stays conservative.
  */
 const SOFT_CAPABILITIES = [
   'messageTruncation',
@@ -67,6 +67,7 @@ const SOFT_CAPABILITIES = [
   'midSessionToolsUpdate',
   'perResponseToolChoice',
   'canDisableTurnDetection',
+  'supportsOverlappingSpeech',
 ] as const satisfies readonly BooleanCapability[];
 
 /** Child events re-emitted on the wrapper session, whether or not anyone listens yet. */
@@ -126,6 +127,9 @@ function mergeCapabilities(models: RealtimeModel[]): RealtimeCapabilities {
  *   cooldown: 10_000,
  * });
  * ```
+ * A Duplex model can be included in either position by wrapping it in `DuplexRealtimeAdapter`.
+ * The adapter uses conservative overlap handling across all models, and `audioOutput` and
+ * `turnDetection` must match.
  */
 export class RealtimeModelFallbackAdapter extends RealtimeModel {
   /** Ordered models; the first is the primary. */
@@ -310,9 +314,12 @@ export class RealtimeFallbackSession extends RealtimeSession {
     return this.activeIndex;
   }
 
-  /** The active model's capabilities, so per-turn consumers see the model actually in use. */
+  /** The active model's capabilities, with overlap handling kept conservative for this session. */
   override get capabilities(): RealtimeCapabilities {
-    return this.active.realtimeModel.capabilities;
+    const capabilities = this.active.realtimeModel.capabilities;
+    const supportsOverlappingSpeech = this.adapter.capabilities.supportsOverlappingSpeech ?? false;
+    if (capabilities.supportsOverlappingSpeech === supportsOverlappingSpeech) return capabilities;
+    return { ...capabilities, supportsOverlappingSpeech };
   }
 
   get chatCtx(): ChatContext {

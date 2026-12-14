@@ -264,6 +264,22 @@ describe('RealtimeModelFallbackAdapter', () => {
       expect(session.capabilities.autoToolReplyGeneration).toBe(true);
     });
 
+    it('keeps overlap handling conservative on the adapter and session', async () => {
+      const overlapModel = new FakeRealtimeModel(
+        fakeCapabilities({ supportsOverlappingSpeech: true }),
+      );
+      const standardModel = new FakeRealtimeModel(fakeCapabilities());
+      const adapter = new RealtimeModelFallbackAdapter({ models: [overlapModel, standardModel] });
+      const session = adapter.session() as RealtimeFallbackSession;
+
+      expect(adapter.capabilities.supportsOverlappingSpeech).toBe(false);
+      expect(session.capabilities.supportsOverlappingSpeech).toBe(false);
+
+      await adapter.restartSession({ switchModel: true });
+
+      expect(session.capabilities.supportsOverlappingSpeech).toBe(false);
+    });
+
     it('treats an omitted optional soft capability as unsupported', () => {
       const caps = fakeCapabilities();
       delete caps.perResponseToolChoice;
@@ -276,7 +292,6 @@ describe('RealtimeModelFallbackAdapter', () => {
     it.each([
       ['audioOutput', { audioOutput: false }],
       ['turnDetection', { turnDetection: false }],
-      ['supportsOverlappingSpeech', { supportsOverlappingSpeech: true }],
     ] as const)('throws on mismatched hard capability %s', (name, overrides) => {
       expect(
         () =>
@@ -289,12 +304,13 @@ describe('RealtimeModelFallbackAdapter', () => {
     it('treats an omitted supportsOverlappingSpeech as false', () => {
       const caps = fakeCapabilities();
       delete caps.supportsOverlappingSpeech;
-      expect(
-        () =>
-          new RealtimeModelFallbackAdapter({
-            models: [new FakeRealtimeModel(), new FakeRealtimeModel(caps)],
-          }),
-      ).not.toThrow();
+      const adapter = new RealtimeModelFallbackAdapter({
+        models: [
+          new FakeRealtimeModel(fakeCapabilities({ supportsOverlappingSpeech: true })),
+          new FakeRealtimeModel(caps),
+        ],
+      });
+      expect(adapter.capabilities.supportsOverlappingSpeech).toBe(false);
     });
 
     it('allows mismatched autoToolReplyGeneration (soft) and follows the active model per session', async () => {

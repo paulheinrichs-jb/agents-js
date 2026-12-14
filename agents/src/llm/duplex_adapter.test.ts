@@ -25,7 +25,19 @@ import {
   FixedGate,
 } from './duplex_adapter.js';
 import type { DuplexRealtimeAdapterOptions } from './duplex_adapter.js';
-import { type GenerationCreatedEvent, RealtimeError, type RealtimeModelError } from './realtime.js';
+import {
+  type GenerationCreatedEvent,
+  type RealtimeCapabilities,
+  RealtimeError,
+  RealtimeModel,
+  type RealtimeModelError,
+  RealtimeSession,
+  type RealtimeSessionOptions,
+} from './realtime.js';
+import {
+  RealtimeFallbackSession,
+  RealtimeModelFallbackAdapter,
+} from './realtime_fallback_adapter.js';
 import { type ToolChoice, ToolContext, Toolset } from './tool_context.js';
 
 function frame(level: number, duration = 100): AudioFrame {
@@ -122,6 +134,86 @@ class FakeDuplexSession extends DuplexSession {
   }
 }
 
+const realtimeCapabilities: RealtimeCapabilities = {
+  messageTruncation: true,
+  turnDetection: true,
+  supportsOverlappingSpeech: false,
+  userTranscription: true,
+  autoToolReplyGeneration: false,
+  audioOutput: true,
+  manualFunctionCalls: true,
+};
+
+class FakeRealtimeModel extends RealtimeModel {
+  readonly sessions: FakeRealtimeSession[] = [];
+
+  constructor(capabilities: RealtimeCapabilities = realtimeCapabilities) {
+    super(capabilities);
+  }
+
+  get model(): string {
+    return 'fake-realtime';
+  }
+
+  session(options: RealtimeSessionOptions = {}): FakeRealtimeSession {
+    const session = new FakeRealtimeSession(this, options);
+    this.sessions.push(session);
+    return session;
+  }
+
+  async close(): Promise<void> {}
+}
+
+class FakeRealtimeSession extends RealtimeSession {
+  chatCtxValue: ChatContext;
+  toolsValue: ToolContext;
+  closed = false;
+
+  constructor(model: FakeRealtimeModel, options: RealtimeSessionOptions) {
+    super(model);
+    this.chatCtxValue = options.chatCtx ?? ChatContext.empty();
+    this.toolsValue = options.tools ?? ToolContext.empty();
+  }
+
+  get chatCtx(): ChatContext {
+    return this.chatCtxValue;
+  }
+
+  get tools(): ToolContext {
+    return this.toolsValue;
+  }
+
+  async updateInstructions(_instructions: string): Promise<void> {}
+  async updateChatCtx(chatCtx: ChatContext): Promise<void> {
+    this.chatCtxValue = chatCtx;
+  }
+  async updateTools(tools: ToolContext): Promise<void> {
+    this.toolsValue = tools;
+  }
+  updateOptions(_options: { toolChoice?: ToolChoice | null }): void {}
+  pushAudio(_frame: AudioFrame): void {}
+  async generateReply(
+    _instructions?: string,
+    _options?: { signal?: AbortSignal; toolChoice?: ToolChoice; tools?: ToolContext },
+  ): Promise<GenerationCreatedEvent> {
+    return new Future<GenerationCreatedEvent>().await;
+  }
+  async commitAudio(): Promise<void> {}
+  async clearAudio(): Promise<void> {}
+  async interrupt(): Promise<void> {}
+  async truncate(_options: {
+    messageId: string;
+    audioEndMs: number;
+    modalities?: ('text' | 'audio')[];
+    audioTranscript?: string;
+  }): Promise<void> {}
+
+  override async close(): Promise<void> {
+    this.closed = true;
+    await super.close();
+  }
+}
+
 const sessions: DuplexRealtimeSession[] = [];
 afterEach(async () => {
   await Promise.all(sessions.splice(0).map((session) => session.close()));
@@ -138,6 +230,81 @@ function setup(options: DuplexRealtimeAdapterOptions = {}, model = new FakeDuple
   session.on('generation_created', (ev) => generations.push(ev));
   return { model, adapter, fake: model.activeSession, session, generations };
 }
+
+describe('Duplex and Realtime fallback composition', () => {
+  it('fails over from Duplex to Realtime with conservative overlap handling', async () => {
+    const duplexModel = new FakeDuplexModel();
+    const realtimeModel = new FakeRealtimeModel();
+    const adapter = new RealtimeModelFallbackAdapter({
+      models: [new DuplexRealtimeAdapter(duplexModel), realtimeModel],
+    });
+    const session = adapter.session() as RealtimeFallbackSession;
+    const duplexSession = duplexModel.activeSession;
+    const chatCtx = ChatContext.empty();
+    chatCtx.addMessage({ id: 'prior-turn', role: 'user', content: 'hello' });
+
+    try {
+      expect(session._active).toBeInstanceOf(DuplexRealtimeSession);
+      expect(session.capabilities.supportsOverlappingSpeech).toBe(false);
+      await session._updateSession('be helpful', chatCtx, ToolContext.empty());
+
+      duplexSession.emit('error', {
+        type: 'realtime_model_error',
+        timestamp: Date.now(),
+        label: duplexModel.label(),
+        error: new Error('duplex failed'),
+        recoverable: false,
+      } satisfies RealtimeModelError);
+      await session._swapTask!.result;
+
+      expect(session._active).toBe(realtimeModel.sessions[0]);
+      expect(session.capabilities.supportsOverlappingSpeech).toBe(false);
+      expect(realtimeModel.sessions[0]!.chatCtx.getById('prior-turn')).toBeDefined();
+
+      await session.close();
+      expect(duplexSession.closed).toBe(true);
+    } finally {
+      await session.close();
+      await adapter.close();
+    }
+  });
+
+  it('fails over from Realtime to Duplex with conservative overlap handling', async () => {
+    const duplexModel = new FakeDuplexModel();
+    const realtimeModel = new FakeRealtimeModel();
+    const adapter = new RealtimeModelFallbackAdapter({
+      models: [realtimeModel, new DuplexRealtimeAdapter(duplexModel)],
+    });
+    const session = adapter.session() as RealtimeFallbackSession;
+    const chatCtx = ChatContext.empty();
+    chatCtx.addMessage({ id: 'prior-turn', role: 'user', content: 'hello' });
+
+    try {
+      expect(session._active).toBe(realtimeModel.sessions[0]);
+      expect(session.capabilities.supportsOverlappingSpeech).toBe(false);
+      await session._updateSession('be helpful', chatCtx, ToolContext.empty());
+
+      realtimeModel.sessions[0]!.emit('error', {
+        type: 'realtime_model_error',
+        timestamp: Date.now(),
+        label: realtimeModel.label(),
+        error: new Error('realtime failed'),
+        recoverable: false,
+      } satisfies RealtimeModelError);
+      await session._swapTask!.result;
+
+      expect(session._active).toBeInstanceOf(DuplexRealtimeSession);
+      expect(session.capabilities.supportsOverlappingSpeech).toBe(false);
+      expect(duplexModel.activeSession.appended.map((item) => item.id)).toContain('prior-turn');
+
+      await session.close();
+      expect(realtimeModel.sessions[0]!.closed).toBe(true);
+    } finally {
+      await session.close();
+      await adapter.close();
+    }
+  });
+});
 
 async function readGeneration(ev: GenerationCreatedEvent) {
   const chunks: Array<string | TimedString> = [];
